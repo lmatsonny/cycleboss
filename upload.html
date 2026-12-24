@@ -134,6 +134,14 @@
   .paste-row button.ghost.small:hover { background: #33dcff; border-color: #33dcff; color: #001018; }
   .paste-help { font-size: 0.75rem; color: var(--muted); margin: 8px 0 20px; }
   .paste-help b { color: #b8b8c8; font-weight: 600; }
+  textarea.describe { font-family: inherit; }
+  .paste-row button:disabled { opacity: 0.4; cursor: not-allowed; }
+  .msg.info { display: block; background: rgba(0,207,255,0.08); border: 1px solid var(--accent); color: var(--text); }
+  #aiMsg { margin: 8px 0 0; }
+  .msg.warn { display: block; background: rgba(255,250,138,0.08); border: 1px solid #FFFA8A; color: #FFFA8A; }
+  #keyMsg { margin: 0 0 16px; }
+  .key-note { font-size: 0.72rem; color: var(--muted); margin-top: 28px; text-align: center; opacity: 0.7; }
+  .or-line { font-size: 0.75rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.1em; margin: 20px 0 6px; }
 
   .action-row { display: flex; align-items: center; gap: 18px; flex-wrap: wrap; }
   .go-link {
@@ -210,6 +218,8 @@
       <button class="ghost small" style="width:auto;margin:0 0 0 auto;padding:4px 12px" onclick="signOut()">Sign out</button>
     </div>
 
+    <div class="msg" id="keyMsg"></div>
+
     <div class="card">
       <div class="row">
         <div>
@@ -226,13 +236,23 @@
         </div>
       </div>
 
+      <label for="describe">Describe it — just say what the workout is</label>
+      <textarea id="describe" class="describe" rows="4" maxlength="2000" placeholder="5 min white warmup, then 4 rounds of 1 min green and 2 min red, 30 sec white between rounds. Last round at 100 rpm. Finish with 3 min white."></textarea>
+      <div class="paste-row">
+        <button class="ghost small" id="descBtn" onclick="describeWorkout(false)">Build intervals</button>
+        <button class="ghost small" id="descAddBtn" onclick="describeWorkout(true)">Add to existing</button>
+      </div>
+      <div class="msg" id="aiMsg"></div>
+      <div class="paste-help">Give a time and a color for each piece. Say how many rounds if it repeats. Mention an RPM only where you want a special one. Check the rows below before you upload.</div>
+
+      <div class="or-line">or type it in shorthand</div>
       <label for="paste">Quick entry — paste your workout</label>
-      <textarea id="paste" rows="5" placeholder="5:00 white&#10;5:00 blue&#10;:30 red&#10;:30 green&#10;&#10;or:  6x :30 red / :30 green"></textarea>
+      <textarea id="paste" rows="5" placeholder="5:00 white&#10;4x (1:00 green, 2:00 red)&#10;3:00 white&#10;&#10;or put 4x on its own line above the lines to repeat"></textarea>
       <div class="paste-row">
         <button class="ghost small" onclick="convertPaste(false)">Convert to intervals</button>
         <button class="ghost small" onclick="convertPaste(true)">Add to existing</button>
       </div>
-      <div class="paste-help">Colors: white, blue, green, yellow, red — or z1–z5. Add <b>90rpm</b> or <b>85%</b> to any line. Any other words become the interval name.</div>
+      <div class="paste-help">Colors: white, blue, green, yellow, red — or z1–z5. Add <b>90rpm</b> or <b>85%</b> to any line. Any other words become the interval name. Repeats: <b>4x (1:00 green, 2:00 red)</b>, or <b>4x</b> on a line by itself repeats the lines under it, up to the next blank line.</div>
 
       <div class="section-head">
         <label>Intervals</label>
@@ -251,6 +271,7 @@
       <a class="go-link" href="https://www.cyclebossapp.com">Go to workouts →</a>
     </div>
     <div class="msg" id="msg"></div>
+    <div class="key-note" id="keyNote"></div>
   </div>
 </div>
 
@@ -265,6 +286,29 @@ function colorFor(zone, ftp) {
 }
 
 let pw = sessionStorage.getItem("cb_pw");
+
+// ---- Claude API key reminder ----
+// The key behind "Describe it" expires on this date. When you make a new key
+// (console.anthropic.com), put it in Netlify as ANTHROPIC_API_KEY, redeploy,
+// and change this date to the new key's expiry.
+const API_KEY_EXPIRES = "2027-12-31";
+const KEY_WARN_DAYS = 30;
+
+function keyReminder() {
+  const [y, mo, d] = API_KEY_EXPIRES.split("-").map(Number);
+  const end = new Date(y, mo - 1, d, 23, 59, 59);
+  const days = Math.ceil((end - new Date()) / 86400000);
+  const nice = end.toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric" });
+  document.getElementById("keyNote").textContent = "Claude API key for \u201cDescribe it\u201d expires " + nice + ".";
+  const m = document.getElementById("keyMsg");
+  if (days <= 0) {
+    m.className = "msg err";
+    m.textContent = "The Claude API key expired on " + nice + ", so \u201cDescribe it\u201d won't work. Quick entry still does. Tell Lauren it needs a new key.";
+  } else if (days <= KEY_WARN_DAYS) {
+    m.className = "msg warn";
+    m.textContent = "Heads up: the Claude API key for \u201cDescribe it\u201d expires " + nice + " (" + days + (days === 1 ? " day" : " days") + " left). Tell Lauren it needs a new key.";
+  }
+}
 
 // ---- Auth ----
 async function signIn() {
@@ -303,6 +347,7 @@ function showApp() {
   document.getElementById("signin").classList.add("hidden");
   document.getElementById("app").classList.remove("hidden");
   if (!document.querySelector(".interval")) { addInterval(); addInterval(); }
+  keyReminder();
 }
 
 // ---- Quick entry parser ----
@@ -377,24 +422,106 @@ function parseSegment(text, isFirst) {
 }
 
 
+const MAX_REPS = 50;
+
 function parsePaste(text) {
   const out = [];
-  const lines = text.split("\n");
-  lines.forEach((line, li) => {
-    let l = line.trim();
-    if (!l || l.startsWith("#")) return;
+  let group = null;   // a "4x" line on its own: repeats the lines under it
+  const pushReps = (block, reps) => {
+    reps = Math.max(1, Math.min(MAX_REPS, reps));
+    for (let i = 0; i < reps; i++) out.push(...block.map(o => ({ ...o })));
+  };
+  const closeGroup = () => {
+    if (group) pushReps(group.block, group.reps);
+    group = null;
+  };
 
-    // repeat form: "6x :30 red / :30 green"  or  "6 x ..."
+  text.split("\n").forEach((line, li) => {
+    // brackets are only there for the eye: "4x (1:00 green, 2:00 red)"
+    let l = line.replace(/[()\[\]{}]/g, " ").trim();
+    if (!l) { closeGroup(); return; }
+    if (l.startsWith("#")) return;
+
+    // "4x" or "x4" alone on a line starts a repeated group
+    const alone = l.match(/^(\d+)\s*x$/i) || l.match(/^x\s*(\d+)$/i);
+    if (alone) { closeGroup(); group = { reps: parseInt(alone[1]), block: [] }; return; }
+
+    // repeat on one line: "6x :30 red / :30 green"  or  ":30 red / :30 green x6"
     let reps = 1;
-    const rm = l.match(/^(\d+)\s*x\s*(.+)$/i);
+    let rm = l.match(/^(\d+)\s*x\s*(.+)$/i);
     if (rm) { reps = parseInt(rm[1]); l = rm[2]; }
+    else {
+      rm = l.match(/^(.+?)\s+x\s*(\d+)$/i);
+      if (rm) { reps = parseInt(rm[2]); l = rm[1]; }
+    }
 
     // one line may hold several segments separated by / or ,
     const parts = l.split(/[\/,]/).map(p => p.trim()).filter(Boolean);
     const block = parts.map((p, pi) => parseSegment(p, li === 0 && pi === 0)).filter(Boolean);
-    for (let i = 0; i < reps; i++) out.push(...block.map(o => ({ ...o })));
+
+    if (group) {
+      for (let i = 0; i < Math.max(1, Math.min(MAX_REPS, reps)); i++) group.block.push(...block.map(o => ({ ...o })));
+    } else {
+      pushReps(block, reps);
+    }
   });
+  closeGroup();
   return out;
+}
+
+// ---- Describe it (Claude) ----
+const RPM_OK = /^\d{2,3}(-\d{2,3})?$/;
+
+async function describeWorkout(append) {
+  const box = document.getElementById("describe");
+  const m = document.getElementById("aiMsg");
+  const btns = [document.getElementById("descBtn"), document.getElementById("descAddBtn")];
+  const text = box.value.trim();
+  const say = (cls, t) => { m.className = "msg " + cls; m.textContent = t; };
+  if (!text) return say("err", "Describe the workout first.");
+
+  const label = btns[append ? 1 : 0].textContent;
+  btns.forEach(b => b.disabled = true);
+  btns[append ? 1 : 0].textContent = "Working\u2026";
+  m.className = "msg";
+  try {
+    const r = await fetch(FN + "/parse-workout", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ password: pw, description: text })
+    });
+    let d;
+    try { d = await r.json(); } catch (_) { throw new Error("That took too long. Try again, or use Quick entry below."); }
+    if (!r.ok) throw new Error(d.error || "Couldn't build that.");
+
+    const rows = (d.intervals || []).filter(i => COLOR_ZONE[i.color] && i.seconds > 0).map(i => {
+      const zone = COLOR_ZONE[i.color];
+      return {
+        name: ZONE_NAME[zone],
+        min: Math.floor(i.seconds / 60),
+        sec: i.seconds % 60,
+        zone,
+        rpm: (i.rpm && RPM_OK.test(i.rpm)) ? i.rpm : DEFAULT_RPM,
+        ftp: ZONE_FTP[zone]
+      };
+    });
+    if (!rows.length) throw new Error("Couldn't find any intervals in that. Give each piece a time and a color.");
+
+    if (!append) document.getElementById("intervals").innerHTML = "";
+    rows.forEach(addInterval);
+    render();
+    document.getElementById("msg").className = "msg";
+
+    const total = rows.reduce((a, b) => a + b.min * 60 + b.sec, 0);
+    let note = "Built " + rows.length + " intervals, " + fmt(total) + ". Check them below.";
+    if (d.assumptions && d.assumptions.length) note += " I guessed: " + d.assumptions.join("; ") + ".";
+    say(d.assumptions && d.assumptions.length ? "info" : "ok", note);
+  } catch (e) {
+    say("err", e.message);
+  } finally {
+    btns.forEach(b => b.disabled = false);
+    btns[append ? 1 : 0].textContent = label;
+  }
 }
 
 function convertPaste(append) {
